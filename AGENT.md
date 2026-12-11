@@ -10,10 +10,14 @@ cherrybin/                 ← Project root (git repo)
 ├── Makefile                ← Dev commands
 ├── tests/                  ← pytest test suite
 │   ├── conftest.py         ← source_tree fixture (two benchmarks, one shared file)
-│   └── test_core.py        ← build/dedup/checkout/publish/gc round-trip tests
+│   ├── test_core.py        ← build/dedup/checkout/publish/gc round-trip tests
+│   ├── test_dataset.py     ← reader, memory modes, DataLoader with 0..N workers
+│   └── test_loaders.py     ← each loader vs the real library reading the same tree from disk
 └── cherrybin/               ← Python package
     ├── __init__.py          ← Namespace package (extend_path)
     ├── core.py              ← All archive logic (schema, build, publish, checkout, gc)
+    ├── dataset.py           ← CherrybinReader + map/iterable torch datasets (pread / mmap / ram)
+    ├── loaders.py           ← ImageFolder, HF arrow/parquet, WebDataset, ArchiveFS, load() factory
     ├── cli/                 ← CLI entry point (argklass)
     │   ├── __init__.py      ← Command discovery + main()
     │   ├── build.py         ← `cherrybin build`

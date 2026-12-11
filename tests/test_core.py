@@ -5,6 +5,8 @@ import os
 import pytest
 
 from cherrybin.core import (
+    _checkout_plan,
+    _merge_contiguous_ranges,
     add_benchmark,
     checkout,
     checkout_benchmarks,
@@ -21,8 +23,6 @@ from cherrybin.core import (
     update_file,
     update_files,
     using_io_chunk,
-    _checkout_plan,
-    _merge_contiguous_ranges,
 )
 
 

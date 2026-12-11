@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 __author__ = "Delaunay"
 __copyright__ = "2026, Delaunay"
 

@@ -77,6 +77,74 @@ cherrybin gc local.db
 directory containing `current.txt`, always resolving to the latest
 published version).
 
+## Reading datasets straight from an archive
+
+No checkout needed: `cherrybin.dataset` and `cherrybin.loaders` read
+samples straight out of the `<db>.blobs` payload file with one positional
+read each (the sqlite ledger gives every file's offset and size). They work
+in a `torch.utils.data.DataLoader` with any `num_workers` (0..N, fork or
+spawn), and with distributed ranks.
+
+```python
+from torch.utils.data import DataLoader
+from cherrybin.dataset import CherrybinDataset, CherrybinIterableDataset
+
+# Map-style: random access, works with shuffle=True / any sampler
+ds = CherrybinDataset("/mnt/shared/bench_archives", "my_benchmark",
+                      prefix="data/train/", transform=decode)  # decode(Sample) -> tensor
+loader = DataLoader(ds, batch_size=64, shuffle=True, num_workers=8)
+
+# Streaming: neighbouring files coalesced into large sequential reads,
+# sharded across workers and ranks, optional block shuffle
+ds = CherrybinIterableDataset(archive, "my_benchmark", shuffle=True, io_chunk=64 << 20)
+```
+
+Each item is `transform(Sample(benchmark, relpath, data))`, or the
+`Sample` itself without a transform.
+
+### Holding payloads in memory
+
+Every dataset and loader takes `memory=`:
+
+| `memory` | reads served from |
+|---|---|
+| `None` (default) | `os.pread` on the blob file |
+| `"mmap"` | a read-only mmap of the blob file; `populate=True` prefetches the selected ranges (`MADV_WILLNEED`) |
+| `"ram"` | the byte ranges the dataset selects, copied into RAM up front. Ranges closer than `max_gap` (default 1 MiB) are merged into one read |
+
+With `"ram"`, fork-ed DataLoader workers (the Linux default) share the
+parent's copy; spawn-ed workers each reload their own. The lower-level
+`CherrybinReader` exposes `enable_mmap()`, `cache_ranges()` and
+`cache_entries()` to cache any explicit range.
+
+### Bundled datasets as their usual types
+
+`cherrybin.loaders` returns objects that behave like the dataset read
+from disk:
+
+| files under `root` | loader | behaves like |
+|---|---|---|
+| `save_to_disk` dirs, `load_dataset` cache (`.arrow`) | `load_hf` | `datasets.Dataset` / `DatasetDict` |
+| `.parquet` | `load_parquet` | `datasets.Dataset` / `DatasetDict` |
+| `<class>/<image>` folders | `ImageFolder` | `torchvision.datasets.ImageFolder` (same classes, sample order, targets) |
+| `.tar` shards | `WebDataset` | `webdataset.WebDataset` samples |
+| anything else | `ArchiveFS` | `open()` / `listdir()` / `read()` over the tree |
+
+`load()` picks the loader from the files it finds:
+
+```python
+from cherrybin.loaders import load
+
+train = load(archive, "timm", "data/imagenet/train", transform=tf)          # ImageFolder
+wiki  = load(archive, "llama", "cache/huggingface/datasets/wikitext", split="train")
+fs    = load(archive, "dlrm", "data", kind="fs"); torch.load(fs.open("x.pt"))
+```
+
+The Arrow and Parquet loaders default to `memory="mmap"`, so tables are
+zero-copy views of the blob file, like `load_from_disk`. Optional
+dependencies: `pip install cherrybin[loaders]` (or `[torch]`, `[hf]`,
+`[vision]`).
+
 ## Development
 
 ```bash
