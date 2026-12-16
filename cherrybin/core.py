@@ -331,8 +331,14 @@ def _prefixed_relpath(full_path: str, root: str, prefix: str) -> str:
 
 
 def _walk_roots(roots: list[tuple[str, str]]) -> dict[str, tuple[str, float, str, int]]:
-    """Return {relpath: (digest, mtime, full_path, size)} for every file under roots."""
+    """Return {relpath: (digest, mtime, full_path, size)} for every file under roots.
+
+    A file reached by several paths (symlinks: a Hugging Face snapshot links to
+    its blob, which can link to a shared blob store) is hashed once: each path
+    is still recorded, with the digest of the file it resolves to.
+    """
     found: dict[str, tuple[str, float, str, int]] = {}
+    digests: dict[tuple[int, int], str] = {}
     start = time.time()
     last_log = start
     n_files = 0
@@ -344,24 +350,27 @@ def _walk_roots(roots: list[tuple[str, str]]) -> dict[str, tuple[str, float, str
             for fname in files:
                 full_path = os.path.join(root, fname)
                 relpath = _prefixed_relpath(full_path, abs_dir, prefix)
-                size = os.path.getsize(full_path)
-                found[relpath] = (
-                    sha256_file(full_path),
-                    os.path.getmtime(full_path),
-                    full_path,
-                    size,
-                )
+                st = os.stat(full_path)
+                size = st.st_size
+                key = (st.st_dev, st.st_ino)
+                digest = digests.get(key)
+                if digest is None:
+                    digest = digests[key] = sha256_file(full_path)
+                    n_bytes += size
+                found[relpath] = (digest, st.st_mtime, full_path, size)
                 n_files += 1
-                n_bytes += size
                 now = time.time()
                 if now - last_log >= 30:
                     _log(
-                        f"hashing... {n_files} files, {n_bytes / 1e9:.1f} GB, "
+                        f"hashing... {n_files} files ({len(digests)} distinct), {n_bytes / 1e9:.1f} GB, "
                         f"{now - start:.0f}s elapsed (current: {relpath})"
                     )
                     last_log = now
     if n_files:
-        _log(f"hashed {n_files} files, {n_bytes / 1e9:.1f} GB in {time.time() - start:.0f}s")
+        _log(
+            f"hashed {n_files} files ({len(digests)} distinct), {n_bytes / 1e9:.1f} GB "
+            f"in {time.time() - start:.0f}s"
+        )
     return found
 
 
@@ -488,15 +497,17 @@ def index_roots(
     *,
     io_chunk: int | None = None,
     db_path: str = "",
+    walked: dict[str, tuple[str, float, str, int]] | None = None,
 ) -> IndexStats:
     """Incrementally sync one benchmark's file list from ``roots``.
 
     Payloads append to ``resolve_blob_file(db_path)``; sqlite is the ledger.
+    ``walked``: the result of ``_walk_roots(roots)`` when already hashed.
     """
     if not db_path:
         raise ValueError("db_path is required")
     with using_io_chunk(io_chunk):
-        return _index_roots(con, name, roots, db_path)
+        return _index_roots(con, name, roots, db_path, walked=walked)
 
 
 def _index_roots(
@@ -504,6 +515,7 @@ def _index_roots(
     name: str,
     roots: list[tuple[str, str]],
     db_path: str,
+    walked: dict[str, tuple[str, float, str, int]] | None = None,
 ) -> IndexStats:
     old = {
         relpath: digest
@@ -513,7 +525,7 @@ def _index_roots(
         )
     }
     with tracking_io_stats() as io:
-        new = _walk_roots(roots)
+        new = walked if walked is not None else _walk_roots(roots)
 
         added = 0
         removed = 0
@@ -755,6 +767,14 @@ def update_files(
     """
     shared_db = os.path.abspath(shared_db)
 
+    # Hash before taking the lock: it only reads the local files (hours for a
+    # multi-TB checkpoint), the lock is for the writes to the shared archive.
+    walked = {}
+    for name, roots in items:
+        _log(f"hashing '{name}'...")
+        with using_io_chunk(io_chunk):
+            walked[name] = _walk_roots(roots)
+
     with file_lock(shared_db, timeout=lock_timeout):
         if os.path.exists(shared_db):
             _log_archive_sizes(shared_db, prefix="opening")
@@ -766,7 +786,8 @@ def update_files(
                 _log(f"indexing '{name}'...")
                 t0 = time.time()
                 stat = index_roots(
-                    con, name, roots, io_chunk=io_chunk, db_path=shared_db
+                    con, name, roots, io_chunk=io_chunk, db_path=shared_db,
+                    walked=walked[name],
                 )
                 stats.append(stat)
                 _log(
