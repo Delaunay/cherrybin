@@ -716,3 +716,33 @@ def test_checkout_stream_writer_failure_does_not_deadlock(tmp_path, monkeypatch)
 
     assert not t.is_alive(), "checkout streaming deadlocked instead of raising"
     assert "simulated disk failure" in str(result.get("error"))
+
+
+def test_walk_roots_hashes_a_symlinked_file_once(tmp_path, monkeypatch):
+    """A Hugging Face snapshot links to its blob, which can link to a shared
+    store: every path is recorded, the file behind them is read once."""
+    from cherrybin import core
+
+    root = tmp_path / "hub"
+    (root / "store").mkdir(parents=True)
+    (root / "blobs").mkdir()
+    (root / "snapshots").mkdir()
+    real = root / "store" / "abc"
+    real.write_bytes(b"weights" * 1000)
+    os.symlink("../store/abc", root / "blobs" / "abc")
+    os.symlink("../blobs/abc", root / "snapshots" / "model.safetensors")
+
+    calls = []
+    original = core.sha256_file
+
+    def counting(path, **kw):
+        calls.append(path)
+        return original(path, **kw)
+
+    monkeypatch.setattr(core, "sha256_file", counting)
+    found = core._walk_roots([(str(root), "data")])
+
+    assert sorted(found) == ["data/blobs/abc", "data/snapshots/model.safetensors", "data/store/abc"]
+    assert len({v[0] for v in found.values()}) == 1
+    assert all(v[3] == 7000 for v in found.values())
+    assert len(calls) == 1
